@@ -7,7 +7,8 @@
 //   y  -> CC74 (timbre / "slide")
 //   z  -> channel pressure
 // The surface is laid out as an isomorphic grid (default: semitones across, fourths up),
-// so it works with or without an overlay on the Morph.
+// so it works with or without an overlay on the Morph. With --layout, regions drawn in
+// Morph Designer (any shape, no region limit) decide what each touch plays instead.
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreMIDI/CoreMIDI.h>
@@ -50,20 +51,42 @@ typedef struct {
   int       frame_rate;
   int       verbose;
   int       demo;                // play a synthetic gesture instead of reading a device
+  char      layout_path[1024];   // Morph Designer layout (senseless-layout); empty = grid
 } Config;
+
+// What a voice does (grid cells and MPE/XYZ pads are KIND_PAD).
+typedef enum { KIND_PAD, KIND_NOTE, KIND_CC_BUTTON, KIND_CC_SLIDER } VoiceKind;
+
+// A region from a senseless-layout file: the 7 widget bytes of a .senselmap region plus an
+// outline in mm (origin top-left, y down, same as contact coordinates).
+typedef struct {
+  unsigned char b[7];
+  int           threshold;
+  int           n;
+  float        *pts;             // n x (x, y)
+  float         x0, y0, x1, y1;  // bounding box
+  int           latched;         // toggle state for toggle buttons
+  float         knob;            // current value of a knob (0..1)
+} LayoutRegion;
 
 typedef struct {
   int      active;
-  int      sounding;             // note-on sent
+  int      sounding;             // note-on (or button press) sent
   int      pending_frames;
   unsigned long start_tick;
+  VoiceKind kind;
+  int      region;               // layout region index, -1 for grid cells
+  int      member;               // channel was allocated from the MPE member pool
   int      channel;              // 0-based MIDI channel
-  int      note;
+  int      note;                 // -1 = no note (CC controls)
+  int      latch;                // toggle note: leave it on at release
+  unsigned char dest_x, dest_y, dest_z;   // 0 off, 1-127 CC, 128 bend, 129 poly AT, 130 ch pressure
+  int      abs_x, abs_y;         // absolute position in the box vs relative to the touch point
+  float    bx, by, bw, bh;       // the cell/region box the touch started in (mm)
   float    x0, y0;
-  float    cell_x0, cell_y0;     // origin of the cell the note started in
   float    x, y, force;
   float    peak_force;
-  int      last_bend, last_cc74, last_pressure;
+  int      last_x, last_y, last_z;
 } Voice;
 
 static volatile sig_atomic_t g_stop = 0;
@@ -77,6 +100,8 @@ static int          channel_busy[16];
 static unsigned long channel_released_at[16];
 static unsigned long g_tick = 0;
 static float        g_width = 230.0f, g_height = 130.0f, g_cell_w, g_cell_h;
+static LayoutRegion *g_regions = NULL;
+static int          g_n_regions = 0;
 
 // ---------------------------------------------------------------- MIDI output
 
@@ -190,29 +215,48 @@ static void cell_of(float x, float y, int *col, int *row)
   *row = clampi((int)floorf(yy / g_cell_h), 0, cfg.rows - 1);
 }
 
-static int bend_for(const Voice *v)
+// Position within the voice's box, 0..1: x left to right, y bottom to top (top to bottom with
+// --flip-y in grid mode).
+static float norm_x(const Voice *v, float x) { return (x - v->bx) / v->bw; }
+static float norm_y(const Voice *v, float y)
 {
-  float semis;
-  if (cfg.pitch_mode == PITCH_RELATIVE)
-    semis = (v->x - v->x0) / g_cell_w;
-  else
-    semis = (v->x - (v->cell_x0 + 0.5f * g_cell_w)) / g_cell_w;
-  return clampi((int)lroundf(8192.0f + semis / (float)cfg.bend_range * 8192.0f), 0, 16383);
+  if (v->region < 0 && cfg.flip_y) return (y - v->by) / v->bh;
+  return (v->by + v->bh - y) / v->bh;
 }
 
-static int cc74_for(const Voice *v)
+static int bend14(float semis) { return clampi((int)lroundf(8192.0f + semis / (float)cfg.bend_range * 8192.0f), 0, 16383); }
+
+// Value for one axis: 14-bit for pitch bend, 0..127 otherwise.
+static int axis_value(const Voice *v, int axis)
 {
-  float yy  = cfg.flip_y ? v->y : g_height - v->y;
-  float yy0 = cfg.flip_y ? v->y0 : g_height - v->y0;
+  unsigned char dest = axis == 0 ? v->dest_x : axis == 1 ? v->dest_y : v->dest_z;
   float n;
-  if (cfg.y_mode == Y_CELL)
-    n = (yy - v->cell_y0) / g_cell_h;
-  else
-    n = 0.5f + (yy - yy0) / g_cell_h;
-  return clampi((int)lroundf(n * 127.0f), 0, 127);
+  if (axis == 2) {
+    int p = curve127(v->force, cfg.pressure_max_g, cfg.pressure_curve, 0);
+    return dest == 128 ? 8192 + p * 64 : p;
+  }
+  if (dest == 128) {   // one box width (one grid cell) of travel = one semitone
+    float semis;
+    if (axis == 0) semis = v->abs_x ? norm_x(v, v->x) - 0.5f : norm_x(v, v->x) - norm_x(v, v->x0);
+    else           semis = v->abs_y ? norm_y(v, v->y) - 0.5f : norm_y(v, v->y) - norm_y(v, v->y0);
+    return bend14(semis);
+  }
+  if (axis == 0) n = v->abs_x ? norm_x(v, v->x) : 0.5f + norm_x(v, v->x) - norm_x(v, v->x0);
+  else           n = v->abs_y ? norm_y(v, v->y) : 0.5f + norm_y(v, v->y) - norm_y(v, v->y0);
+  if (v->kind == KIND_CC_SLIDER && v->region >= 0 && !v->abs_y && axis == 1) {   // knob: drag from its last value
+    n = g_regions[v->region].knob + norm_y(v, v->y) - norm_y(v, v->y0);
+  }
+  return clampi((int)lroundf(clampf(n, 0.0f, 1.0f) * 127.0f), 0, 127);
 }
 
-static int pressure_for(const Voice *v) { return curve127(v->force, cfg.pressure_max_g, cfg.pressure_curve, 0); }
+static void send_axis(Batch *b, const Voice *v, unsigned char dest, int value)
+{
+  if (dest == 0) return;
+  if (dest <= 127)       send_cc(b, v->channel, dest, value);
+  else if (dest == 128)  send_bend(b, v->channel, value);
+  else if (dest == 129)  { if (v->note >= 0) send3(b, 0xA0 | v->channel, v->note, value); }
+  else                   send_pressure(b, v->channel, value);
+}
 
 static int alloc_channel(void)
 {
@@ -229,10 +273,18 @@ static int alloc_channel(void)
 static void voice_off(Batch *b, Voice *v)
 {
   if (v->sounding) {
-    send_note(b, 0, v->channel, v->note, 64);
-    if (cfg.verbose) printf("off ch%-2d note %3d\n", v->channel + 1, v->note);
+    if (v->note >= 0 && !v->latch) {
+      send_note(b, 0, v->channel, v->note, 64);
+      if (cfg.verbose) printf("off ch%-2d note %3d\n", v->channel + 1, v->note);
+    }
+    if (v->kind == KIND_CC_BUTTON && v->region >= 0 && !(g_regions[v->region].b[1] == 0)) {
+      send_cc(b, v->channel, g_regions[v->region].b[3] & 0x7F, 0);   // momentary release
+    }
+    if (v->kind == KIND_CC_SLIDER && v->region >= 0 && !v->abs_y) {
+      g_regions[v->region].knob = clampf(g_regions[v->region].knob + norm_y(v, v->y) - norm_y(v, v->y0), 0.0f, 1.0f);
+    }
   }
-  if (v->channel > 0) {
+  if (v->member && v->channel > 0) {
     channel_busy[v->channel] = 0;
     channel_released_at[v->channel] = g_tick;
   }
@@ -241,25 +293,104 @@ static void voice_off(Batch *b, Voice *v)
 
 static void voice_sound(Batch *b, Voice *v)
 {
-  int vel = velocity127(v->peak_force);
-  v->last_bend = bend_for(v);
-  v->last_cc74 = cc74_for(v);
-  v->last_pressure = pressure_for(v);
   // MPE: per-note expression state goes out before the note-on.
-  send_bend(b, v->channel, v->last_bend);
-  send_cc(b, v->channel, 74, v->last_cc74);
-  send_pressure(b, v->channel, v->last_pressure);
-  send_note(b, 1, v->channel, v->note, vel);
+  v->last_x = axis_value(v, 0); send_axis(b, v, v->dest_x, v->last_x);
+  v->last_y = axis_value(v, 1); send_axis(b, v, v->dest_y, v->last_y);
+  if (v->note >= 0) {
+    int vel = velocity127(v->peak_force);
+    v->last_z = axis_value(v, 2); send_axis(b, v, v->dest_z, v->last_z);
+    send_note(b, 1, v->channel, v->note, vel);
+    if (cfg.verbose) printf("on  ch%-2d note %3d vel %3d\n", v->channel + 1, v->note, vel);
+  } else {
+    if (v->kind == KIND_CC_BUTTON) {
+      LayoutRegion *r = &g_regions[v->region];
+      int on = 1;
+      if (r->b[1] == 0) { r->latched = !r->latched; on = r->latched; }   // toggle
+      send_cc(b, v->channel, r->b[3] & 0x7F, on ? 127 : 0);
+      if (cfg.verbose) printf("cc  ch%-2d cc %3d = %d\n", v->channel + 1, r->b[3] & 0x7F, on ? 127 : 0);
+    }
+    v->last_z = axis_value(v, 2); send_axis(b, v, v->dest_z, v->last_z);
+  }
   v->sounding = 1;
-  if (cfg.verbose) printf("on  ch%-2d note %3d vel %3d\n", v->channel + 1, v->note, vel);
 }
 
 static void voice_update(Batch *b, Voice *v)
 {
-  int bend = bend_for(v), cc = cc74_for(v), pr = pressure_for(v);
-  if (bend != v->last_bend) { send_bend(b, v->channel, bend); v->last_bend = bend; }
-  if (cc != v->last_cc74)   { send_cc(b, v->channel, 74, cc); v->last_cc74 = cc; }
-  if (pr != v->last_pressure) { send_pressure(b, v->channel, pr); v->last_pressure = pr; }
+  int x = axis_value(v, 0), y = axis_value(v, 1), z = axis_value(v, 2);
+  if (x != v->last_x) { send_axis(b, v, v->dest_x, x); v->last_x = x; }
+  if (y != v->last_y) { send_axis(b, v, v->dest_y, y); v->last_y = y; }
+  if (z != v->last_z) { send_axis(b, v, v->dest_z, z); v->last_z = z; }
+}
+
+static int point_in_region(const LayoutRegion *r, float x, float y)
+{
+  int inside = 0;
+  if (x < r->x0 || x > r->x1 || y < r->y0 || y > r->y1) return 0;
+  for (int i = 0, j = r->n - 1; i < r->n; j = i++) {
+    float xi = r->pts[2 * i], yi = r->pts[2 * i + 1], xj = r->pts[2 * j], yj = r->pts[2 * j + 1];
+    if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+// Set up a voice for a touch landing at (x, y). Returns 0 if the touch plays nothing.
+static int voice_setup(Voice *v, float x, float y)
+{
+  v->region = -1;
+  v->note = -1;
+  if (!g_n_regions) {
+    int col, row;
+    cell_of(x, y, &col, &row);
+    v->kind = KIND_PAD;
+    v->note = clampi(cfg.base_note + col + row * cfg.row_interval, 0, 127);
+    v->dest_x = 128; v->dest_y = 74; v->dest_z = 130;
+    v->abs_x = cfg.pitch_mode == PITCH_ABSOLUTE;
+    v->abs_y = cfg.y_mode == Y_CELL;
+    v->bx = col * g_cell_w;
+    v->by = cfg.flip_y ? row * g_cell_h : g_height - (row + 1) * g_cell_h;
+    v->bw = g_cell_w; v->bh = g_cell_h;
+    return 1;
+  }
+  for (int i = g_n_regions - 1; i >= 0; i--) {   // later regions are on top
+    LayoutRegion *r = &g_regions[i];
+    if (!point_in_region(r, x, y)) continue;
+    v->region = i;
+    v->bx = r->x0; v->by = r->y0; v->bw = fmaxf(1.0f, r->x1 - r->x0); v->bh = fmaxf(1.0f, r->y1 - r->y0);
+    switch (r->b[0] == 3 ? 100 + r->b[1] : r->b[0] == 1 ? r->b[1] : -1) {
+      case 100: case 101:                            // MPE pad, MIDI XYZ pad
+        v->kind = KIND_PAD;
+        v->note = r->b[2] & 0x7F;
+        v->dest_x = r->b[3]; v->dest_y = r->b[4]; v->dest_z = r->b[5];
+        v->abs_x = (r->b[6] & 2) != 0; v->abs_y = (r->b[6] & 4) != 0;
+        return 1;
+      case 5: case 19: case 2: case 6:              // MIDI note button
+        if (r->b[5] & 0x80) {                        // toggle: second press releases it
+          if (r->latched) { r->latched = 0; return -(i + 1); }
+          r->latched = 1;
+          v->latch = 1;
+        }
+        v->kind = KIND_NOTE;
+        v->channel = r->b[2] & 15;
+        v->note = r->b[3] & 0x7F;
+        v->dest_z = r->b[4];
+        return 1;
+      case 0: case 1:                                // CC button (toggle / momentary)
+        v->kind = KIND_CC_BUTTON;
+        v->channel = r->b[2] & 15;
+        v->dest_z = r->b[4];
+        return 1;
+      case 3: case 4: case 20:                       // knob, horizontal, vertical slider
+        v->kind = KIND_CC_SLIDER;
+        v->channel = r->b[2] & 15;
+        if (r->b[1] == 4) { v->dest_x = r->b[3]; v->abs_x = 1; }
+        else { v->dest_y = r->b[3]; v->abs_y = r->b[1] == 20; }
+        v->dest_z = r->b[4];
+        return 1;
+      default:
+        return 0;                                    // keyboard/gamepad/etc.: firmware-only
+    }
+  }
+  return 0;
 }
 
 static void handle_contact(Batch *b, const SenselContact *c)
@@ -268,32 +399,41 @@ static void handle_contact(Batch *b, const SenselContact *c)
   float a = cfg.smoothing;
 
   if (c->state == CONTACT_START) {
-    int col, row, ch;
+    int r;
     if (v->active) voice_off(b, v);
-    ch = alloc_channel();
-    if (ch < 0) {
-      // Steal the voice that has been sounding longest.
-      Voice *oldest = NULL;
-      for (int i = 0; i < MAX_CONTACTS; i++)
-        if (voices[i].active && &voices[i] != v && (!oldest || voices[i].start_tick < oldest->start_tick))
-          oldest = &voices[i];
-      if (!oldest) return;
-      voice_off(b, oldest);
-      ch = alloc_channel();
-      if (ch < 0) return;
+    r = voice_setup(v, c->x_pos, c->y_pos);
+    if (r < 0) {   // second press on a latched toggle note: release it
+      LayoutRegion *lr = &g_regions[-r - 1];
+      send_note(b, 0, lr->b[2] & 15, lr->b[3] & 0x7F, 64);
+      memset(v, 0, sizeof(*v));
+      return;
     }
-    cell_of(c->x_pos, c->y_pos, &col, &row);
+    if (r == 0) { memset(v, 0, sizeof(*v)); return; }
+    if (v->kind == KIND_PAD) {
+      int ch = alloc_channel();
+      if (ch < 0) {
+        // Steal the pad voice that has been sounding longest.
+        Voice *oldest = NULL;
+        for (int i = 0; i < MAX_CONTACTS; i++)
+          if (voices[i].active && voices[i].member && &voices[i] != v &&
+              (!oldest || voices[i].start_tick < oldest->start_tick))
+            oldest = &voices[i];
+        if (!oldest) { memset(v, 0, sizeof(*v)); return; }
+        voice_off(b, oldest);
+        ch = alloc_channel();
+        if (ch < 0) { memset(v, 0, sizeof(*v)); return; }
+      }
+      v->member = 1;
+      v->channel = ch;
+      channel_busy[ch] = 1;
+    }
     v->active = 1;
     v->start_tick = g_tick;
-    v->channel = ch;
-    channel_busy[ch] = 1;
-    v->note = clampi(cfg.base_note + col + row * cfg.row_interval, 0, 127);
     v->x = v->x0 = c->x_pos;
     v->y = v->y0 = c->y_pos;
-    v->cell_x0 = col * g_cell_w;
-    v->cell_y0 = row * g_cell_h;
     v->force = v->peak_force = c->total_force;
-    v->pending_frames = cfg.velocity_frames;
+    v->pending_frames = v->note >= 0 ? cfg.velocity_frames : 0;
+    v->last_x = v->last_y = v->last_z = -1;
     if (v->pending_frames == 0) voice_sound(b, v);
     return;
   }
@@ -315,6 +455,66 @@ static void handle_contact(Batch *b, const SenselContact *c)
     return;
   }
   voice_update(b, v);
+}
+
+// ---------------------------------------------------------------- layouts
+
+// Load a senseless-layout file written by Morph Designer:
+//   senseless-layout 1
+//   region <v0> … <v6> <threshold> <n> x1 y1 … xn yn   [# name]
+static int load_layout(const char *path)
+{
+  FILE *f = fopen(path, "r");
+  char line[65536];
+  int lineno = 0, kinds[4] = {0}, skipped = 0;
+  if (!f) { fprintf(stderr, "%s: cannot open\n", path); return 0; }
+  if (!fgets(line, sizeof(line), f) || strncmp(line, "senseless-layout 1", 18) != 0) {
+    fprintf(stderr, "%s: not a senseless-layout v1 file (export one from Morph Designer)\n", path);
+    fclose(f);
+    return 0;
+  }
+  lineno = 1;
+  while (fgets(line, sizeof(line), f)) {
+    LayoutRegion r;
+    char *p = line, *end;
+    int b[7], n;
+    lineno++;
+    if ((end = strchr(line, '#'))) *end = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "region", 6) != 0) continue;
+    p += 6;
+    memset(&r, 0, sizeof(r));
+    for (int i = 0; i < 7; i++) { b[i] = (int)strtol(p, &end, 10); if (end == p) goto bad; p = end; r.b[i] = (unsigned char)clampi(b[i], 0, 255); }
+    r.threshold = (int)strtol(p, &end, 10); if (end == p) goto bad; p = end;
+    n = (int)strtol(p, &end, 10); if (end == p || n < 3 || n > 4096) goto bad; p = end;
+    r.n = n;
+    r.pts = malloc(sizeof(float) * 2 * (size_t)n);
+    for (int i = 0; i < 2 * n; i++) { r.pts[i] = strtof(p, &end); if (end == p) { free(r.pts); goto bad; } p = end; }
+    r.x0 = r.x1 = r.pts[0]; r.y0 = r.y1 = r.pts[1];
+    for (int i = 1; i < n; i++) {
+      r.x0 = fminf(r.x0, r.pts[2 * i]); r.x1 = fmaxf(r.x1, r.pts[2 * i]);
+      r.y0 = fminf(r.y0, r.pts[2 * i + 1]); r.y1 = fmaxf(r.y1, r.pts[2 * i + 1]);
+    }
+    if (r.b[0] == 3) kinds[0]++;
+    else if (r.b[0] == 1 && (r.b[1] == 5 || r.b[1] == 19 || r.b[1] == 2 || r.b[1] == 6)) kinds[1]++;
+    else if (r.b[0] == 1 && r.b[1] <= 1) kinds[2]++;
+    else if (r.b[0] == 1 && (r.b[1] == 3 || r.b[1] == 4 || r.b[1] == 20)) kinds[3]++;
+    else skipped++;
+    g_regions = realloc(g_regions, sizeof(LayoutRegion) * (size_t)(g_n_regions + 1));
+    g_regions[g_n_regions++] = r;
+    continue;
+  bad:
+    fprintf(stderr, "%s:%d: malformed region line\n", path, lineno);
+    fclose(f);
+    return 0;
+  }
+  fclose(f);
+  if (!g_n_regions) { fprintf(stderr, "%s: no regions\n", path); return 0; }
+  printf("layout %s: %d regions (%d MPE/XYZ pads, %d note buttons, %d CC buttons, %d sliders/knobs",
+         path, g_n_regions, kinds[0], kinds[1], kinds[2], kinds[3]);
+  if (skipped) printf("; %d keyboard/gamepad/other regions are firmware-only and ignored here", skipped);
+  printf(")\n");
+  return 1;
 }
 
 static void all_off(void)
@@ -355,6 +555,7 @@ static void layout_from_sensor(SENSEL_HANDLE h)
 static void print_layout(void)
 {
   static const char *names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+  if (g_n_regions) return;   // a --layout file replaces the grid
   printf("surface %.0f x %.0f mm -> %d x %d cells of %.1f x %.1f mm\n", g_width, g_height, cfg.cols,
          cfg.rows, g_cell_w, g_cell_h);
   for (int r = cfg.rows - 1; r >= 0; r--) {
@@ -492,6 +693,7 @@ static void usage(void)
     "  --flip-y               put row 0 at the other edge\n"
     "  --frame-rate HZ        request a scan rate from the device\n"
     "  --no-mcm               don't send the MPE configuration message on connect\n"
+    "  --layout FILE          play a layout exported from Morph Designer instead of the grid\n"
     "  --demo                 play a synthetic gesture (no device needed)\n"
     "  -v, --verbose          print note events\n");
 }
@@ -509,6 +711,7 @@ int main(int argc, char **argv)
     {"pitch", required_argument, 0, 'x'}, {"y", required_argument, 0, 'y'},
     {"flip-y", no_argument, 0, 'F'}, {"frame-rate", required_argument, 0, 'R'},
     {"no-mcm", no_argument, 0, 'N'}, {"verbose", no_argument, 0, 'v'}, {"demo", no_argument, 0, 'D'}, {"help", no_argument, 0, 'h'},
+    {"layout", required_argument, 0, 'L'},
     {0, 0, 0, 0}};
   int o;
 
@@ -551,6 +754,7 @@ int main(int argc, char **argv)
       case 'N': cfg.send_mcm = 0; break;
       case 'v': cfg.verbose = 1; break;
       case 'D': cfg.demo = 1; break;
+      case 'L': snprintf(cfg.layout_path, sizeof(cfg.layout_path), "%s", optarg); break;
       case 'h': usage(); return 0;
       default: usage(); return 2;
     }
@@ -559,6 +763,8 @@ int main(int argc, char **argv)
   if (cfg.pressure_max_g <= 0) cfg.pressure_max_g = 1000.0f;
   if (cfg.velocity_min_g <= 0) cfg.velocity_min_g = 5.0f;
   if (cfg.velocity_max_g <= cfg.velocity_min_g) cfg.velocity_max_g = 1000.0f;
+
+  if (cfg.layout_path[0] && !load_layout(cfg.layout_path)) return 1;
 
   signal(SIGINT, on_signal);
   signal(SIGTERM, on_signal);

@@ -6,3 +6,6 @@
 morph-overlays-*.bin
 __pycache__/
 /backups/
+/designer/.build/
+/designer/build/
+/designer/.swiftpm/

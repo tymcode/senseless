@@ -125,8 +125,40 @@ Pitch-bend span index (bits 4–6 of v6): 0 = 460 mm, 1 = 230 mm, 2 = 130 mm,
 3 = 920 mm, 4 = 1840 mm, 5 = no pitch bend. This is the finger travel for the
 full bend range.
 
-Other widget types' parameter bytes are not documented yet. The SenselApp editor panels
-(`SenselApp*Event.cs` in a decompile) are the reference.
+### All region types (SenselApp's "Button Event Type")
+
+SenselApp classifies a region by `v0` and `v1` like this:
+
+| v0 | v1 | Type | Parameters |
+|----|----|------|------------|
+| 1 | 5 (also 2, 6, 19) | MIDI Note Button | v2 channel (0–15), v3 note, v4 aftertouch destination, v5 bit7 = toggle |
+| 1 | 0 / 1 | MIDI CC Button (toggle / momentary) | v2 channel, v3 CC (128 pitch bend, 129 poly AT, 130 channel AT), v4 aftertouch |
+| 1 | 3 / 4 / 20 | MIDI CC Knob / H slider / V slider | v2 channel, v3 CC, v4 aftertouch |
+| 1 | 14 | MMC Button | |
+| 1 | other (7, 8, …) | MIDI Morph Modifier | |
+| 3 | 0 | MPE XYZ Pad | see above |
+| 3 | 1 | MIDI XYZ Pad | same bytes as MPE |
+| 4 | 5 (7 = unnamed variant) | Touchpad Area | |
+| 0 | 0, 1, 3 | Keyboard Button | |
+| 0 | 2, 6, 7 | Keyboard Slider/Knob | |
+| 0 | 9 / 8 / 4 | Keyboard Knob Modifier / Pressure / Media | |
+| 2 | any | Gamepad Control | |
+| 5 | any | Setting Button | |
+
+Touch thresholds (`l2`) come from the list `0, 5, 12, 20, 40, 60, 80, 120, 160, 200, 250`.
+SenselApp's defaults are 12 for most types, 40 for gamepad and 120 for keyboard pressure.
+
+### Innovator's regions
+
+Each Innovator's region also stores its box (`x, y, w, h` in mm from the top-left of the
+230 × 130 mm surface, flashed as 8.8 fixed point) and two setting bytes. `s0` is the
+shape the firmware hit-tests: **0 rectangle, 1 oval, 2 hexagon** (the hexagon has its
+points at the left and right edge midpoints). `s4` is always 0. Settings 1–3 in the
+`.senselmap` are a display colour (RGB) and aren't flashed. A region with zero width is
+an empty slot. The per-region string lines at the end of version ≥ 17 files hold the
+texts of SenselApp's "String" widget (on start, update, end).
+
+[Morph Designer](../designer/) edits all of this graphically.
 
 ## Ready-made maps
 

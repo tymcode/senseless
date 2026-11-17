@@ -12,6 +12,9 @@ controller. Native on Apple Silicon, with no kernel extensions.
   with any overlay or none.
 - **`senseless`**: device info, contact/force streaming, and **overlay-map flashing**, the
   part of SenselApp you need to put MPE maps on the Morph's own firmware.
+- **Morph Designer**: a graphical map designer. Draw regions, trace over a PNG,
+  import SVG artwork, set what each region sends, and then send the map to the Morph,
+  install it in SenselApp, or play it with `senseless-mpe`. See [designer/](designer/).
 
 ## Do you even need a driver?
 
@@ -75,6 +78,7 @@ senseless forces --map            # live ASCII force image (uses the open decomp
 senseless-mpe                     # start MPE; pick "Senseless Morph" as input in your DAW
 senseless-mpe --demo              # no Morph needed: plays a test gesture to check DAW setup
 senseless-mpe --row-interval 7 --base-note 48 --bend-range 24 -v
+senseless-mpe --layout my.senselesslayout   # play a layout drawn in Morph Designer
 senseless-mpe --help              # all options
 ```
 
@@ -130,7 +134,7 @@ Thunder taps don't light up in the app, though the Morph still sends their MIDI.
 | `senseless-mpe` with a real Morph | ✅ works; velocity/pressure curves tuned from recorded playing |
 | Overlay map flashing | ✅ flashed a No Overlay map; read back byte-exact, other slots untouched, map active after reboot |
 | Firmware updates | ❌ firmware was only hosted on senselapp.com (now 404) |
-| Map *editor* GUI | ❌ not started; maps are edited as text or taken from Sensel's repo |
+| Map designer GUI (Morph Designer) | ✅ draws, imports PNG/SVG, edits functions, exports; flashing an Innovator's map is untested on hardware |
 
 ### First test with a Morph
 
@@ -161,6 +165,7 @@ lib/sensel/src/        LibSensel (Sensel, MIT) + senseless additions:
   sensel_serial_mac.c    IOKit-based macOS serial backend
   senseless_ext.c        offset VS writes / streaming VS reads (flash access)
 tools/                 senseless CLI, senseless-mpe, .senselmap compiler
+designer/              Morph Designer (SwiftUI app; Swift package reusing the C code)
 examples/              Sensel's C examples (unchanged)
 wrappers/python/       Sensel's Python wrapper + examples
 senselapp-fix/         standalone fix for SenselApp 0.19.32 on current macOS
