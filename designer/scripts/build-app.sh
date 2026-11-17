@@ -58,6 +58,11 @@ cat > "$app/Contents/Info.plist" <<EOF
       <dict><key>public.filename-extension</key><array><string>morphdesign</string></array></dict>
     </dict>
     <dict>
+      <key>UTTypeIdentifier</key><string>io.github.tymcode.senseless.clipboard</string>
+      <key>UTTypeDescription</key><string>Morph Designer Clipboard</string>
+      <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    </dict>
+    <dict>
       <key>UTTypeIdentifier</key><string>io.github.tymcode.senseless.layout</string>
       <key>UTTypeDescription</key><string>senseless-mpe Layout</string>
       <key>UTTypeConformsTo</key><array><string>public.utf8-plain-text</string></array>

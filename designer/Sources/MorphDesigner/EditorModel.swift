@@ -65,6 +65,11 @@ final class EditorModel: ObservableObject {
   @Published var alert: AlertItem?
   @Published var pendingFlash: PendingFlash?
   @Published var busy: String?
+  @Published var smartGuides = true
+  @Published var guides: [SnapGuide] = []           // shown while dragging
+  @Published var focusCanvasRequest = 0             // bumped to move keyboard focus to the canvas
+  private var lastPaste: (data: Data, count: Int)?
+  private var cutData: Data?
 
   var document: Binding<DesignDocument>
   var fileURL: URL?
@@ -87,6 +92,92 @@ final class EditorModel: ObservableObject {
 
   func snapped(_ v: Double) -> Double { snap ? (v / gridMM).rounded() * gridMM : (v * 10).rounded() / 10 }
   func snapped(_ p: MMPoint) -> MMPoint { MMPoint(snapped(p.x), snapped(p.y)) }
+
+  /// Holding ⌘ while dragging turns all snapping off.
+  var snappingSuspended: Bool { NSEvent.modifierFlags.contains(.command) }
+
+  /// Smart-guide snapper against everything except `moving`. Tolerance is 6 screen points.
+  func snapper(excluding moving: Set<UUID>, scale: CGFloat) -> SmartSnapper {
+    let others = design.isFreeLayout ? design.regions.filter { !moving.contains($0.id) }.map(\.frame) : []
+    let shapes = showVectors ? design.vectors.filter { !$0.hidden }.map(\.bounds) : []
+    return SmartSnapper(regions: others, shapes: shapes, tolerance: Double(6 / max(scale, 0.1)))
+  }
+
+  /// Snap a point (new box corner, polygon vertex): smart guides first, then the grid.
+  func snapPoint(_ p: MMPoint, scale: CGFloat) -> MMPoint {
+    guard !snappingSuspended else { guides = []; return MMPoint((p.x * 10).rounded() / 10, (p.y * 10).rounded() / 10) }
+    guard smartGuides else { guides = []; return snapped(p) }
+    let s = snapper(excluding: [], scale: scale).snap(p)
+    guides = s.guides
+    return MMPoint(s.x ?? snapped(p.x), s.y ?? snapped(p.y))
+  }
+
+  // MARK: clipboard
+
+  var clipboardSelection: ClipboardContents {
+    ClipboardContents(regions: design.isFreeLayout ? design.regions.filter { selection.contains($0.id) } : [],
+                      vectors: design.vectors.filter { vectorSelection.contains($0.id) })
+  }
+
+  func copyProviders() -> [NSItemProvider] {
+    let clip = clipboardSelection
+    guard !clip.isEmpty, let data = try? clip.encoded() else { return [] }
+    let p = NSItemProvider()
+    p.registerDataRepresentation(forTypeIdentifier: ClipboardContents.typeIdentifier, visibility: .ownProcess) { done in
+      done(data, nil)
+      return nil
+    }
+    cutData = nil
+    lastPaste = nil
+    return [p]
+  }
+
+  func cutProviders() -> [NSItemProvider] {
+    let providers = copyProviders()
+    if !providers.isEmpty {
+      cutData = try? clipboardSelection.encoded()
+      deleteSelection()
+    }
+    return providers
+  }
+
+  func paste(_ providers: [NSItemProvider]) {
+    for p in providers where p.hasItemConformingToTypeIdentifier(ClipboardContents.typeIdentifier) {
+      p.loadDataRepresentation(forTypeIdentifier: ClipboardContents.typeIdentifier) { data, _ in
+        guard let data else { return }
+        DispatchQueue.main.async { self.paste(data: data) }
+      }
+      return
+    }
+  }
+
+  /// Paste: in place after Cut; otherwise 5 mm further each time the same contents are pasted.
+  func paste(data: Data) {
+    guard let clip = ClipboardContents.decode(data) else { return }
+    let n: Int
+    if let last = lastPaste, last.data == data { n = last.count + 1 }
+    else { n = data == cutData ? 0 : 1 }
+    lastPaste = (data, n)
+    var items = clip.instantiated(dx: 5 * Double(n), dy: 5 * Double(n))
+    if !design.isFreeLayout {
+      if !items.regions.isEmpty && items.vectors.isEmpty {
+        alert = AlertItem(title: "Can't paste regions here",
+                          message: "\(design.overlay) has fixed regions. Paste into an Innovator's (drawn) design instead.")
+        return
+      }
+      items.regions = []
+    }
+    update { d in
+      for (i, _) in items.regions.enumerated() where items.regions[i].name.isEmpty == false {
+        if d.regions.contains(where: { $0.name == items.regions[i].name }) { items.regions[i].name += " copy" }
+      }
+      d.regions += items.regions
+      d.vectors += items.vectors
+    }
+    selection = Set(items.regions.map(\.id))
+    vectorSelection = items.regions.isEmpty ? Set(items.vectors.map(\.id)) : []
+    focusCanvasRequest += 1
+  }
 
   // MARK: region actions
 
@@ -113,19 +204,13 @@ final class EditorModel: ObservableObject {
     }
   }
 
+  /// ⌘D: copy and paste in one step, without touching the pasteboard.
   func duplicateSelection() {
-    guard design.isFreeLayout else { return }
-    var copies: [Region] = []
-    for r in design.regions where selection.contains(r.id) {
-      var c = r
-      c.id = UUID()
-      c.name = r.name.isEmpty ? "" : r.name + " copy"
-      c.offset(dx: 5, dy: 5)
-      copies.append(c)
-    }
-    guard !copies.isEmpty else { return }
-    update { $0.regions += copies }
-    selection = Set(copies.map(\.id))
+    let clip = clipboardSelection
+    guard !clip.isEmpty, let data = try? clip.encoded() else { return }
+    lastPaste = nil
+    cutData = nil
+    paste(data: data)
   }
 
   func nudge(dx: Double, dy: Double) {

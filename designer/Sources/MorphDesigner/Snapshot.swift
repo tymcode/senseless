@@ -21,6 +21,16 @@ enum Snapshot {
       let binding = Binding(get: { doc }, set: { doc = $0 })
       let model = EditorModel(document: binding, fileURL: input)
       if let first = design.regions.first { model.selection = [first.id] }
+      if CommandLine.arguments.contains("--guides"), let first = design.regions.first {
+        // Show the guides for the first region nudged slightly off its snapped position.
+        var f = first.frame
+        f.x += 0.6; f.y -= 0.4
+        let snap = model.snapper(excluding: [first.id], scale: 4).snap(f, x: .all, y: .all)
+        model.guides = snap.guides
+        var moved = first
+        moved.offset(dx: 0.6 + (snap.dx ?? 0), dy: -0.4 + (snap.dy ?? 0))
+        design.regions[0] = moved
+      }
       let view = CanvasView(design: design, model: model, snapshotScale: 4)
       let r = ImageRenderer(content: view)
       r.scale = 2

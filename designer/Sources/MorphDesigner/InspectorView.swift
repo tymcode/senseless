@@ -42,11 +42,15 @@ struct InspectorView: View {
             .font(.callout).foregroundStyle(.secondary)
         }
         Section("Canvas") {
+          Toggle("Smart guides", isOn: $model.smartGuides)
+            .help("Snap to other regions' edges and centres, and to spacings already used between regions.")
           Toggle("Snap to grid", isOn: $model.snap)
           Picker("Grid", selection: $model.gridMM) {
             Text("0.5 mm").tag(0.5); Text("1 mm").tag(1.0); Text("2 mm").tag(2.0); Text("5 mm").tag(5.0)
           }
           .disabled(!model.snap)
+          Text("Hold ⌘ while dragging to place freely, without any snapping.")
+            .font(.caption).foregroundStyle(.secondary)
         }
       }
     }

@@ -202,6 +202,8 @@ struct CanvasView: View {
       }
     }
 
+    drawGuides(&ctx, layout)
+
     if let m = marquee {
       let r = layout.view(m)
       ctx.fill(Path(r), with: .color(.accentColor.opacity(0.08)))
@@ -212,6 +214,45 @@ struct CanvasView: View {
       let s = Text(String(format: "%.1f, %.1f mm", h.x, h.y)).font(.system(size: 10).monospacedDigit()).foregroundColor(.secondary)
       ctx.draw(s, at: CGPoint(x: surface.maxX, y: surface.maxY + 14), anchor: .trailing)
     }
+  }
+
+  /// Smart guides: magenta alignment lines, and gap markers labelled in mm.
+  private func drawGuides(_ ctx: inout GraphicsContext, _ layout: CanvasLayout) {
+    let color = Color(red: 0.95, green: 0.2, blue: 0.55)
+    for g in model.guides {
+      var p = Path()
+      switch g {
+      case let .alignX(x, y0, y1):
+        p.move(to: layout.view(MMPoint(x, y0))); p.addLine(to: layout.view(MMPoint(x, y1)))
+        ctx.stroke(p, with: .color(color), lineWidth: 1)
+      case let .alignY(y, x0, x1):
+        p.move(to: layout.view(MMPoint(x0, y))); p.addLine(to: layout.view(MMPoint(x1, y)))
+        ctx.stroke(p, with: .color(color), lineWidth: 1)
+      case let .gapX(x0, x1, y):
+        let a = layout.view(MMPoint(x0, y)), b = layout.view(MMPoint(x1, y))
+        p.move(to: a); p.addLine(to: b)
+        for e in [a, b] { p.move(to: CGPoint(x: e.x, y: e.y - 4)); p.addLine(to: CGPoint(x: e.x, y: e.y + 4)) }
+        ctx.stroke(p, with: .color(color), lineWidth: 1)
+        gapLabel(&ctx, x1 - x0, at: CGPoint(x: (a.x + b.x) / 2, y: a.y - 9), color)
+      case let .gapY(y0, y1, x):
+        let a = layout.view(MMPoint(x, y0)), b = layout.view(MMPoint(x, y1))
+        p.move(to: a); p.addLine(to: b)
+        for e in [a, b] { p.move(to: CGPoint(x: e.x - 4, y: e.y)); p.addLine(to: CGPoint(x: e.x + 4, y: e.y)) }
+        ctx.stroke(p, with: .color(color), lineWidth: 1)
+        gapLabel(&ctx, y1 - y0, at: CGPoint(x: a.x + 6, y: (a.y + b.y) / 2), color, anchor: .leading)
+      }
+    }
+  }
+
+  private func gapLabel(_ ctx: inout GraphicsContext, _ mm: Double, at p: CGPoint, _ color: Color,
+                        anchor: UnitPoint = .center) {
+    let t = ctx.resolve(Text(String(format: "%.1f", mm)).font(.system(size: 9, weight: .semibold).monospacedDigit())
+      .foregroundColor(.white))
+    let size = t.measure(in: CGSize(width: 200, height: 40))
+    let origin = CGPoint(x: p.x - size.width * anchor.x - 3, y: p.y - size.height / 2 - 1)
+    ctx.fill(Path(roundedRect: CGRect(origin: origin, size: CGSize(width: size.width + 6, height: size.height + 2)),
+                  cornerRadius: 3), with: .color(color))
+    ctx.draw(t, at: CGPoint(x: origin.x + 3, y: origin.y + 1), anchor: .topLeading)
   }
 
   private func handles(of f: MMRect, _ layout: CanvasLayout) -> [CGPoint] {
@@ -243,10 +284,11 @@ struct CanvasView: View {
 
   private func begin(at viewPoint: CGPoint, layout: CanvasLayout) {
     let p = layout.mm(viewPoint)
+    model.focusCanvasRequest += 1
     switch model.tool {
     case .rect, .oval, .hex:
       guard design.isFreeLayout else { drag = .marquee(start: p, additive: false); return }
-      drag = .create(start: model.snapped(p))
+      drag = .create(start: model.snapPoint(p, scale: layout.scale))
     case .polygon:
       drag = .marquee(start: p, additive: true)   // polygon points are added on click (see finish)
     case .select:
@@ -307,9 +349,25 @@ struct CanvasView: View {
     switch drag {
     case .none: break
     case let .create(start):
-      draftRect = MMRect.spanning(start, model.snapped(p))
+      draftRect = MMRect.spanning(start, model.snapPoint(p, scale: layout.scale))
     case let .move(start, originals):
-      let dx = model.snapped(p.x - start.x), dy = model.snapped(p.y - start.y)
+      var dx = p.x - start.x, dy = p.y - start.y
+      if model.snappingSuspended {
+        model.guides = []
+      } else if model.smartGuides, let box = originals.values.map(\.frame).reduce(nil, { (u: MMRect?, f) in
+        guard let u else { return f }
+        return MMRect.bounding([MMPoint(u.x, u.y), MMPoint(u.maxX, u.maxY), MMPoint(f.x, f.y), MMPoint(f.maxX, f.maxY)])
+      }) {
+        // Smart guides on the selection's bounding box; the grid where nothing is close.
+        let moved = MMRect(x: box.x + dx, y: box.y + dy, width: box.width, height: box.height)
+        let s = model.snapper(excluding: Set(originals.keys), scale: layout.scale).snap(moved, x: .all, y: .all)
+        dx = s.dx.map { dx + $0 } ?? model.snapped(dx)
+        dy = s.dy.map { dy + $0 } ?? model.snapped(dy)
+        model.guides = s.guides
+      } else {
+        dx = model.snapped(dx); dy = model.snapped(dy)
+        model.guides = []
+      }
       model.preview = design.regions.map { r in
         guard var o = originals[r.id] else { return r }
         o.offset(dx: dx, dy: dy)
@@ -317,11 +375,28 @@ struct CanvasView: View {
       }
     case let .resize(handle, original):
       var f = original.frame
-      let q = model.snapped(p)
-      if [0, 6, 7].contains(handle) { f = MMRect(x: q.x, y: f.y, width: f.maxX - q.x, height: f.height) }
-      if [2, 3, 4].contains(handle) { f.width = q.x - f.x }
-      if [0, 1, 2].contains(handle) { f = MMRect(x: f.x, y: q.y, width: f.width, height: f.maxY - q.y) }
-      if [4, 5, 6].contains(handle) { f.height = q.y - f.y }
+      // The dragged edges follow the pointer, snapped to smart guides, else the grid.
+      let xEdge: SmartSnapper.Edges = [0, 6, 7].contains(handle) ? .min : [2, 3, 4].contains(handle) ? .max : []
+      let yEdge: SmartSnapper.Edges = [0, 1, 2].contains(handle) ? .min : [4, 5, 6].contains(handle) ? .max : []
+      var q = p
+      if model.snappingSuspended {
+        model.guides = []
+      } else {
+        var raw = f
+        if xEdge == .min { raw = MMRect(x: p.x, y: raw.y, width: raw.maxX - p.x, height: raw.height) }
+        if xEdge == .max { raw.width = p.x - raw.x }
+        if yEdge == .min { raw = MMRect(x: raw.x, y: p.y, width: raw.width, height: raw.maxY - p.y) }
+        if yEdge == .max { raw.height = p.y - raw.y }
+        let s = model.smartGuides && raw.width > 0 && raw.height > 0
+          ? model.snapper(excluding: [original.id], scale: layout.scale).snap(raw, x: xEdge, y: yEdge)
+          : (dx: nil, dy: nil, guides: [])
+        q = MMPoint(s.dx.map { p.x + $0 } ?? model.snapped(p.x), s.dy.map { p.y + $0 } ?? model.snapped(p.y))
+        model.guides = s.guides
+      }
+      if xEdge == .min { f = MMRect(x: q.x, y: f.y, width: f.maxX - q.x, height: f.height) }
+      if xEdge == .max { f.width = q.x - f.x }
+      if yEdge == .min { f = MMRect(x: f.x, y: q.y, width: f.width, height: f.maxY - q.y) }
+      if yEdge == .max { f.height = q.y - f.y }
       if f.width < 0 { f = MMRect(x: f.x + f.width, y: f.y, width: -f.width, height: f.height) }
       if f.height < 0 { f = MMRect(x: f.x, y: f.y + f.height, width: f.width, height: -f.height) }
       var r = original
@@ -336,7 +411,7 @@ struct CanvasView: View {
   }
 
   private func finish(at p: MMPoint, viewPoint: CGPoint, isClick: Bool, layout: CanvasLayout) {
-    defer { drag = .none; draftRect = nil; marquee = nil; backgroundPreview = nil }
+    defer { drag = .none; draftRect = nil; marquee = nil; backgroundPreview = nil; model.guides = [] }
     switch drag {
     case .none: break
     case .create:
@@ -351,7 +426,7 @@ struct CanvasView: View {
       }
     case let .marquee(_, additive):
       if model.tool == .polygon && isClick {
-        addPolygonPoint(model.snapped(p), viewPoint: viewPoint, layout: layout)
+        addPolygonPoint(model.snapPoint(p, scale: layout.scale), viewPoint: viewPoint, layout: layout)
         return
       }
       guard let m = marquee, m.width > 0.5 || m.height > 0.5 else { return }

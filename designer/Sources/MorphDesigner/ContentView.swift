@@ -27,6 +27,7 @@ final class ModelHolder: ObservableObject {
 private struct Editor: View {
   let design: MorphDesign
   @ObservedObject var model: EditorModel
+  @FocusState private var canvasFocused: Bool
 
   var body: some View {
     HSplitView {
@@ -35,6 +36,10 @@ private struct Editor: View {
       CanvasView(design: design, model: model)
         .frame(minWidth: 420, minHeight: 300)
         .focusable()
+        .focused($canvasFocused)
+        .onCopyCommand { model.copyProviders() }
+        .onCutCommand { model.cutProviders() }
+        .onPasteCommand(of: [.senselessClipboard]) { model.paste($0) }
         .onDeleteCommand { model.deleteSelection() }
         .onMoveCommand { dir in
           let step = model.snap ? model.gridMM : 0.5
@@ -57,6 +62,8 @@ private struct Editor: View {
     .alert(item: $model.alert) { a in Alert(title: Text(a.title), message: Text(a.message)) }
     .sheet(item: $model.pendingFlash) { p in FlashSheet(pending: p, model: model) }
     .onChange(of: model.tool) { t in if t != .polygon { model.polygonDraft = [] } }
+    .onChange(of: model.focusCanvasRequest) { _ in canvasFocused = true }
+    .onAppear { canvasFocused = true }
   }
 
   @ToolbarContentBuilder private var toolbar: some ToolbarContent {

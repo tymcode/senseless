@@ -6,6 +6,7 @@ extension UTType {
   static let morphDesign = UTType(exportedAs: "io.github.tymcode.senseless.morphdesign", conformingTo: .json)
   static let senselMap = UTType(importedAs: "com.sensel.senselmap", conformingTo: .utf8PlainText)
   static let senselessLayout = UTType(exportedAs: "io.github.tymcode.senseless.layout", conformingTo: .utf8PlainText)
+  static let senselessClipboard = UTType(exportedAs: ClipboardContents.typeIdentifier, conformingTo: .data)
 }
 
 struct DesignDocument: FileDocument {
@@ -106,7 +107,7 @@ struct DesignerCommands: Commands {
         .disabled(editor == nil)
       Button("Duplicate") { editor?.duplicateSelection() }
         .keyboardShortcut("d", modifiers: .command)
-        .disabled(editor?.selection.isEmpty != false)
+        .disabled(editor == nil || (editor!.selection.isEmpty && editor!.vectorSelection.isEmpty))
     }
   }
 }

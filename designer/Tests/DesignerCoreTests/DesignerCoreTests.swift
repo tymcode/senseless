@@ -174,4 +174,56 @@ final class DesignerCoreTests: XCTestCase {
     let data = try JSONEncoder().encode(d)
     XCTAssertEqual(try JSONDecoder().decode(MorphDesign.self, from: data), d)
   }
+
+  func testSmartSnapAlignment() {
+    let a = MMRect(x: 10, y: 10, width: 20, height: 20)
+    let s = SmartSnapper(regions: [a], tolerance: 1.5)
+    // Left edge 1 mm right of a's left edge snaps back to it; top edge snaps to a's bottom.
+    let r = s.snap(MMRect(x: 11, y: 30.8, width: 10, height: 10), x: .all, y: .all)
+    XCTAssertEqual(r.dx!, -1, accuracy: 1e-9)
+    XCTAssertEqual(r.dy!, -0.8, accuracy: 1e-9)
+    XCTAssertTrue(r.guides.contains(.alignX(x: 10, y0: 10, y1: 40)))
+    // Centre alignment.
+    let c = s.snap(MMRect(x: 14.5, y: 60, width: 10, height: 10), x: .all, y: [])
+    XCTAssertEqual(c.dx!, 0.5, accuracy: 1e-9)   // centre 19.5 -> 20
+    XCTAssertNil(c.dy)
+    // Nothing within tolerance.
+    XCTAssertNil(s.snap(MMRect(x: 50, y: 50, width: 7, height: 7), x: .all, y: .all).dx)
+  }
+
+  func testSmartSnapSpacing() {
+    // Two regions 6 mm apart: a third placed ~6 mm right of the second snaps to exactly 6.
+    let a = MMRect(x: 10, y: 10, width: 20, height: 20)
+    let b = MMRect(x: 36, y: 10, width: 20, height: 20)
+    let s = SmartSnapper(regions: [a, b], tolerance: 1)
+    XCTAssertEqual(s.gapsX, [6])
+    let r = s.snap(MMRect(x: 62.7, y: 12, width: 15, height: 15), x: .all, y: [])
+    XCTAssertEqual(r.dx!, -0.7, accuracy: 1e-9)
+    XCTAssertTrue(r.guides.contains(.gapX(x0: 56, x1: 62, y: 19.5)))
+    XCTAssertTrue(r.guides.contains(.gapX(x0: 30, x1: 36, y: 20)))   // the existing A-B gap it matched
+    // Vertical gaps are found too.
+    let v = SmartSnapper(regions: [a, MMRect(x: 10, y: 34, width: 20, height: 5)], tolerance: 1)
+    XCTAssertEqual(v.gapsY, [4])
+  }
+
+  func testSmartSnapPoint() {
+    let s = SmartSnapper(regions: [MMRect(x: 10, y: 10, width: 20, height: 20)], tolerance: 1)
+    let p = s.snap(MMPoint(29.6, 70))
+    XCTAssertEqual(p.x!, 30, accuracy: 1e-9)
+    XCTAssertNil(p.y)
+  }
+
+  func testClipboardInstantiation() throws {
+    let r = Region(shape: .polygon, frame: .init(x: 0, y: 0, width: 0, height: 0),
+                   points: [MMPoint(0, 0), MMPoint(10, 0), MMPoint(5, 5)])
+    let v = VectorElement(name: "x", subpaths: [[MMPoint(1, 1), MMPoint(2, 2)]], closed: [false], stroke: nil, fill: nil)
+    let clip = ClipboardContents(regions: [r], vectors: [v])
+    let back = ClipboardContents.decode(try clip.encoded())!
+    XCTAssertEqual(back, clip)
+    let pasted = back.instantiated(dx: 5, dy: 5)
+    XCTAssertNotEqual(pasted.regions[0].id, r.id)
+    XCTAssertEqual(pasted.regions[0].points[1], MMPoint(15, 5))
+    XCTAssertEqual(pasted.regions[0].frame.x, 5)
+    XCTAssertEqual(pasted.vectors[0].subpaths[0][0], MMPoint(6, 6))
+  }
 }

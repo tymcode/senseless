@@ -91,6 +91,7 @@ struct SidebarView: View {
       model.selection = [id]
     }
     model.vectorSelection = []
+    model.focusCanvasRequest += 1   // so ⌘C / ⌘V / ⌫ act on the selection
   }
 
   private func selectVector(_ id: UUID) {
@@ -100,6 +101,7 @@ struct SidebarView: View {
       model.vectorSelection = [id]
     }
     model.selection = []
+    model.focusCanvasRequest += 1
   }
 }
 

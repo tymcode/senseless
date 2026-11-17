@@ -4,8 +4,17 @@ A graphical map designer for the Sensel Morph, replacing the parts of SenselApp 
 to make your own layouts. Native SwiftUI, universal (Apple Silicon + Intel), macOS 13+.
 
 - **Draw regions** with rectangle, oval, hexagon and polygon tools on the 230 × 130 mm
-  surface. Snap to a grid, move and resize with handles, nudge with the arrow keys,
-  duplicate with ⌘D, undo with ⌘Z.
+  surface. Move and resize with handles, nudge with the arrow keys, undo with ⌘Z.
+- **Copy, cut and paste** regions and imported SVG shapes (⌘C / ⌘X / ⌘V), within a design
+  or between designs, or duplicate them in one step with ⌘D. Repeated pastes step 5 mm
+  further each time. A paste after Cut goes back in place.
+- **Smart guides** snap what you move, resize or draw to:
+  - the edges and centres of other regions, of SVG shapes and of the surface (magenta lines);
+  - **spacings you've already used**: put a region next to another and it snaps to any gap
+    already in the layout, with both the matched gap and the new one labelled in mm.
+
+  Where no guide is close, the grid applies. Hold **⌘** while dragging to place freely,
+  and turn either kind of snapping off in the inspector.
 - **Trace over a picture**: *File → Import Background Image…* (PNG, JPEG, …) puts it
   under the canvas. Set its opacity, or unlock it to drag it into place.
 - **Import SVG designs**: *File → Import SVG…*. Every shape appears in the sidebar. Delete
