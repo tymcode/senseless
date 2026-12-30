@@ -9,3 +9,6 @@ __pycache__/
 /designer/.build/
 /designer/build/
 /designer/.swiftpm/
+/senselapp-fix/app/.build/
+/senselapp-fix/app/build/
+/senselapp-fix/app/.swiftpm/

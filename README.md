@@ -106,9 +106,11 @@ senseless map-clear --yes                   # back to factory behaviour
 ### SenselApp says "damaged and can't be opened"
 
 Sensel's last installer ships an app with a broken code signature, so current macOS
-refuses to open it. [`senselapp-fix/`](senselapp-fix/) has a standalone script that
-repairs it without running the installer and without an admin password. It can also
-download the installer from the Internet Archive:
+refuses to open it. The easy fix is the **Fix SenselApp** Mac app:
+[download it](https://github.com/tymcode/senselapp-fix/releases/latest), double-click it,
+and click Fix SenselApp. It needs no admin password and never runs Sensel's installer.
+
+The same repair is available as a script in [`senselapp-fix/`](senselapp-fix/):
 
 ```sh
 sh senselapp-fix/fix-senselapp.sh --download
@@ -168,7 +170,7 @@ tools/                 senseless CLI, senseless-mpe, .senselmap compiler
 designer/              Morph Designer (SwiftUI app; Swift package reusing the C code)
 examples/              Sensel's C examples (unchanged)
 wrappers/python/       Sensel's Python wrapper + examples
-senselapp-fix/         standalone fix for SenselApp 0.19.32 on current macOS
+senselapp-fix/         fix for SenselApp 0.19.32 on current macOS: Mac app and script
 tests/                 decompression self-check + differential test vs Sensel's binary
 docs/                  protocol, overlay maps, reverse-engineering notes
 ```
