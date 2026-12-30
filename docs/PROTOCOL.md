@@ -1,9 +1,6 @@
 # Sensel Morph wire protocol
 
-Everything here was derived from Sensel's MIT-licensed LibSensel sources, the
-decompiled SenselApp 0.19.32 (`Assembly-CSharp.dll`, a Unity/Mono app), and
-disassembly of the closed `libSenselDecompress.dylib` from SenselLibMac 0.8.2.
-See [REVERSE_ENGINEERING.md](REVERSE_ENGINEERING.md) for method and confidence.
+How a computer talks to the Morph over its USB serial port.
 
 ## Transport
 

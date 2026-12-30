@@ -172,13 +172,11 @@ examples/              Sensel's C examples (unchanged)
 wrappers/python/       Sensel's Python wrapper + examples
 senselapp-fix/         fix for SenselApp 0.19.32 on current macOS: Mac app and script
 tests/                 decompression self-check + differential test vs Sensel's binary
-docs/                  protocol, overlay maps, reverse-engineering notes
+docs/                  protocol and overlay maps
 ```
 
 ## Credits and licence
 
 LibSensel and its examples are © Sensel, Inc. under the MIT licence
 (`lib/sensel/LICENSE.sensel`). Everything else is MIT (`LICENSE`). Sensel's binaries,
-firmware and map files are not redistributed. See
-[docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md) for how the closed parts were
-reimplemented.
+firmware and map files are not redistributed.

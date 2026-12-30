@@ -12,3 +12,4 @@ __pycache__/
 /senselapp-fix/app/.build/
 /senselapp-fix/app/build/
 /senselapp-fix/app/.swiftpm/
+/private/
