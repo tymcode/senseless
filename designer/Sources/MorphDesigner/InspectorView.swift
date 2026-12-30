@@ -138,6 +138,7 @@ private struct RegionInspector: View {
         channelPicker
         destinationPicker("Aftertouch", get: { $0.aftertouch }, set: { $0.aftertouch = $1 }, allowOff: true)
         Toggle("Toggle (latch)", isOn: Binding(get: { f.toggles }, set: { v in fn { $0.toggles = v } }))
+        Toggle("Pitch bend", isOn: Binding(get: { f.bendsPitch }, set: { v in fn { $0.bendsPitch = v } }))
       }
     case .midiCCButton:
       Section("MIDI CC button") {
@@ -161,8 +162,12 @@ private struct RegionInspector: View {
         destinationPicker("X", get: { $0.x }, set: { $0.x = $1 }, allowOff: true)
         destinationPicker("Y", get: { $0.y }, set: { $0.y = $1 }, allowOff: true)
         destinationPicker("Z (pressure)", get: { $0.z }, set: { $0.z = $1 }, allowOff: true)
-        Picker("Pitch-bend travel", selection: Binding(get: { f.bendSpan }, set: { v in fn { $0.bendSpan = v } })) {
-          ForEach(0..<RegionFunction.bendSpans.count, id: \.self) { Text(RegionFunction.bendSpans[$0]).tag($0) }
+        if f.kind == .mpePad {
+          Picker("Pitch-bend travel", selection: Binding(get: { f.bendSpan }, set: { v in fn { $0.bendSpan = v } })) {
+            ForEach(0..<RegionFunction.bendSpans.count, id: \.self) { Text(RegionFunction.bendSpans[$0]).tag($0) }
+          }
+        } else {
+          channelPicker
         }
         Toggle("Absolute X", isOn: Binding(get: { f.absoluteX }, set: { v in fn { $0.absoluteX = v } }))
         Toggle("Absolute Y", isOn: Binding(get: { f.absoluteY }, set: { v in fn { $0.absoluteY = v } }))

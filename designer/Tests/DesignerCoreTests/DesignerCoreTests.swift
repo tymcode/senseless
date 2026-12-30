@@ -163,7 +163,16 @@ final class DesignerCoreTests: XCTestCase {
     f.note = 48; XCTAssertEqual(f.values[2], 48)
     f.absoluteX = true; XCTAssertEqual(f.values[6] & 2, 2)
     var n = RegionFunction(values: RegionKind.midiNote.defaultValues)
-    n.toggles = true; XCTAssertEqual(n.values[5], 0x80)
+    n.toggles = true; XCTAssertEqual(n.values, [1, 6, 0, 60, 0, 0, 0]); XCTAssertEqual(n.kind, .midiNote)
+    n.toggles = false; XCTAssertEqual(n.values[1], 5)
+    XCTAssertTrue(n.bendsPitch)
+    n.bendsPitch = false; XCTAssertEqual(n.values[5], 0x80); XCTAssertFalse(n.toggles)
+    var pad = RegionFunction(values: [1, 2, 0, 60, 0, 0, 0])
+    pad.toggles = false; XCTAssertEqual(pad.values[1], 2)
+    var xyz = RegionFunction(values: RegionKind.midiXYZ.defaultValues)
+    XCTAssertEqual(xyz.channel, 0)
+    xyz.channel = 12; XCTAssertEqual(xyz.values, [3, 1, 60, 20, 21, 22, 0xC4]); XCTAssertEqual(xyz.channel, 12)
+    f.bendSpan = 3; XCTAssertEqual(f.values[6] & 0xF0, 0xB0); XCTAssertEqual(f.bendSpan, 3)
     XCTAssertEqual(RegionFunction.noteName(60), "C3")
   }
 

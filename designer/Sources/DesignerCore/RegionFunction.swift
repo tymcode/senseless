@@ -133,7 +133,7 @@ public struct RegionFunction: Hashable {
     case (3, 0): return .mpePad
     case (3, 1): return .midiXYZ
     case (2, _): return .gamepad
-    case (4, 7): return .unknown        // SenselApp has an unnamed 16th type for this
+    case (4, 7): return .unknown        // "use the Innovator's map", No Overlay only
     case (4, _): return .touchpad
     case (5, _): return .setting
     default: return .unknown
@@ -141,7 +141,14 @@ public struct RegionFunction: Hashable {
   }
 
   // MIDI note / CC buttons and sliders: v2 = channel (0-15), v3 = note or CC, v4 = aftertouch.
-  public var channel: Int { get { Int(values[2]) } set { values[2] = UInt8(max(0, min(15, newValue))) } }
+  // XYZ pads have their note in v2, so their channel is in the high four bits of v6.
+  public var channel: Int {
+    get { Int(kind == .midiXYZ ? values[6] >> 4 : values[2]) }
+    set {
+      let v = UInt8(max(0, min(15, newValue)))
+      if kind == .midiXYZ { values[6] = values[6] & 0x0F | v << 4 } else { values[2] = v }
+    }
+  }
   public var note: Int {
     get { Int(kind == .midiXYZ || kind == .mpePad ? values[2] : values[3]) }
     set {
@@ -152,11 +159,17 @@ public struct RegionFunction: Hashable {
   public var ccDestination: Destination { get { Destination(byte: values[3]) } set { values[3] = newValue.byte } }
   public var aftertouch: Destination { get { Destination(byte: values[4]) } set { values[4] = newValue.byte } }
   public var toggles: Bool {
-    get { kind == .midiNote ? values[5] & 0x80 != 0 : values[1] == 0 }
+    get { kind == .midiNote ? values[1] == 6 : kind == .midiCCButton && values[1] == 0 }
     set {
-      if kind == .midiNote { values[5] = newValue ? values[5] | 0x80 : values[5] & 0x7F }
+      guard newValue != toggles else { return }   // keeps the other note styles (pad, white key)
+      if kind == .midiNote { values[1] = newValue ? 6 : 5 }
       else if kind == .midiCCButton { values[1] = newValue ? 0 : 1 }
     }
+  }
+  /// MIDI notes only: whether sliding the finger bends the note. The stored bit means "off".
+  public var bendsPitch: Bool {
+    get { values[5] & 0x80 == 0 }
+    set { values[5] = newValue ? values[5] & 0x7F : values[5] | 0x80 }
   }
 
   public enum SliderStyle: UInt8, CaseIterable { case knob = 3, horizontal = 4, vertical = 20
@@ -177,10 +190,10 @@ public struct RegionFunction: Hashable {
   public var absoluteX: Bool { get { flag(2) } set { setFlag(2, newValue) } }
   public var absoluteY: Bool { get { flag(4) } set { setFlag(4, newValue) } }
   public var holdsValue: Bool { get { flag(8) } set { setFlag(8, newValue) } }   // "no snap-back"
-  /// Pitch-bend span: finger travel for the full bend range.
+  /// MPE pads only: finger travel for the full bend range. Bit 7 says it has been set.
   public static let bendSpans = ["460 mm", "230 mm", "130 mm", "920 mm", "1840 mm", "No pitch bend"]
   public var bendSpan: Int {
-    get { Int((values[6] >> 4) & 0x7) }
+    get { flag(0x80) ? Int((values[6] >> 4) & 0x7) : 0 }
     set { values[6] = (values[6] & 0x8F) | UInt8((max(0, min(5, newValue)) & 0x7) << 4) | 0x80 }
   }
 
@@ -192,7 +205,8 @@ public struct RegionFunction: Hashable {
     case .midiNote: return "Note \(Self.noteName(note)) ch \(channel + 1)"
     case .midiCCButton: return "\(ccDestination.title) ch \(channel + 1) (\(toggles ? "toggle" : "momentary"))"
     case .midiCCSlider: return "\(sliderStyle.title): \(ccDestination.title) ch \(channel + 1)"
-    case .mpePad, .midiXYZ: return "\(Self.noteName(note)) · X \(x.title) · Y \(y.title) · Z \(z.title)"
+    case .midiXYZ: return "\(Self.noteName(note)) ch \(channel + 1) · X \(x.title) · Y \(y.title) · Z \(z.title)"
+    case .mpePad: return "\(Self.noteName(note)) · X \(x.title) · Y \(y.title) · Z \(z.title)"
     default: return kind.title
     }
   }

@@ -54,8 +54,8 @@ typedef struct {
   char      layout_path[1024];   // Morph Designer layout (senseless-layout); empty = grid
 } Config;
 
-// What a voice does (grid cells and MPE/XYZ pads are KIND_PAD).
-typedef enum { KIND_PAD, KIND_NOTE, KIND_CC_BUTTON, KIND_CC_SLIDER } VoiceKind;
+// What a voice does (grid cells and MPE pads are KIND_PAD; MIDI XYZ pads keep their own channel).
+typedef enum { KIND_PAD, KIND_XYZ, KIND_NOTE, KIND_CC_BUTTON, KIND_CC_SLIDER } VoiceKind;
 
 // A region from a senseless-layout file: the 7 widget bytes of a .senselmap region plus an
 // outline in mm (origin top-left, y down, same as contact coordinates).
@@ -224,7 +224,12 @@ static float norm_y(const Voice *v, float y)
   return (v->by + v->bh - y) / v->bh;
 }
 
-static int bend14(float semis) { return clampi((int)lroundf(8192.0f + semis / (float)cfg.bend_range * 8192.0f), 0, 16383); }
+static int bend14(const Voice *v, float semis)
+{
+  // Outside the MPE member channels, the bend range is MIDI's usual 2 semitones.
+  int range = v->channel >= 1 && v->channel <= cfg.members ? cfg.bend_range : 2;
+  return clampi((int)lroundf(8192.0f + semis / (float)range * 8192.0f), 0, 16383);
+}
 
 // Value for one axis: 14-bit for pitch bend, 0..127 otherwise.
 static int axis_value(const Voice *v, int axis)
@@ -239,7 +244,7 @@ static int axis_value(const Voice *v, int axis)
     float semis;
     if (axis == 0) semis = v->abs_x ? norm_x(v, v->x) - 0.5f : norm_x(v, v->x) - norm_x(v, v->x0);
     else           semis = v->abs_y ? norm_y(v, v->y) - 0.5f : norm_y(v, v->y) - norm_y(v, v->y0);
-    return bend14(semis);
+    return bend14(v, semis);
   }
   if (axis == 0) n = v->abs_x ? norm_x(v, v->x) : 0.5f + norm_x(v, v->x) - norm_x(v, v->x0);
   else           n = v->abs_y ? norm_y(v, v->y) : 0.5f + norm_y(v, v->y) - norm_y(v, v->y0);
@@ -358,13 +363,14 @@ static int voice_setup(Voice *v, float x, float y)
     v->bx = r->x0; v->by = r->y0; v->bw = fmaxf(1.0f, r->x1 - r->x0); v->bh = fmaxf(1.0f, r->y1 - r->y0);
     switch (r->b[0] == 3 ? 100 + r->b[1] : r->b[0] == 1 ? r->b[1] : -1) {
       case 100: case 101:                            // MPE pad, MIDI XYZ pad
-        v->kind = KIND_PAD;
+        v->kind = r->b[1] == 0 ? KIND_PAD : KIND_XYZ;
+        v->channel = r->b[6] >> 4;                   // XYZ only; MPE pads get a member channel
         v->note = r->b[2] & 0x7F;
         v->dest_x = r->b[3]; v->dest_y = r->b[4]; v->dest_z = r->b[5];
         v->abs_x = (r->b[6] & 2) != 0; v->abs_y = (r->b[6] & 4) != 0;
         return 1;
       case 5: case 19: case 2: case 6:              // MIDI note button
-        if (r->b[5] & 0x80) {                        // toggle: second press releases it
+        if (r->b[1] == 6) {                          // toggle: second press releases it
           if (r->latched) { r->latched = 0; return -(i + 1); }
           r->latched = 1;
           v->latch = 1;

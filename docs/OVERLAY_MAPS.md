@@ -110,12 +110,12 @@ For **MPE** regions (from SenselApp's MPE editor panel):
 
 | byte | meaning |
 |------|---------|
-| v1 | sub-type (MPE note / XYZ) |
+| v1 | 0 MPE pad, 1 MIDI XYZ pad |
 | v2 | MIDI note |
 | v3 | X destination |
 | v4 | Y destination |
 | v5 | Z (pressure) destination |
-| v6 | flags: bit0 14-bit, bit1 absolute X, bit2 absolute Y, bit3 **no** snap-back; bit7 + bits 4–6 = pitch-bend span |
+| v6 | flags: bit0 14-bit, bit1 absolute X, bit2 absolute Y, bit3 **no** snap-back; bit7 + bits 4–6 = pitch-bend span. On XYZ pads, bits 4–7 are the MIDI channel (0–15) instead |
 | l2 | touch threshold (one of 0, 5, 12, 20, 40, 60, 80, 120, 160, 200, 250) |
 
 Destination values: `0` off, `1–127` CC number, `128` pitch bend, `129` poly
@@ -131,14 +131,14 @@ SenselApp classifies a region by `v0` and `v1` like this:
 
 | v0 | v1 | Type | Parameters |
 |----|----|------|------------|
-| 1 | 5 (also 2, 6, 19) | MIDI Note Button | v2 channel (0–15), v3 note, v4 aftertouch destination, v5 bit7 = toggle |
+| 1 | 5 (also 2 = pad, 6 = toggle, 19 = white key) | MIDI Note Button | v2 channel (0–15), v3 note, v4 aftertouch destination, v5 bit7 set = pitch bend **off** |
 | 1 | 0 / 1 | MIDI CC Button (toggle / momentary) | v2 channel, v3 CC (128 pitch bend, 129 poly AT, 130 channel AT), v4 aftertouch |
 | 1 | 3 / 4 / 20 | MIDI CC Knob / H slider / V slider | v2 channel, v3 CC, v4 aftertouch |
 | 1 | 14 | MMC Button | |
 | 1 | other (7, 8, …) | MIDI Morph Modifier | |
 | 3 | 0 | MPE XYZ Pad | see above |
-| 3 | 1 | MIDI XYZ Pad | same bytes as MPE |
-| 4 | 5 (7 = unnamed variant) | Touchpad Area | |
+| 3 | 1 | MIDI XYZ Pad | same bytes as MPE, except v6 bits 4–7 = channel (0–15) |
+| 4 | 5 (7 = use the Innovator's map, No Overlay only) | Touchpad Area | |
 | 0 | 0, 1, 3 | Keyboard Button | |
 | 0 | 2, 6, 7 | Keyboard Slider/Knob | |
 | 0 | 9 / 8 / 4 | Keyboard Knob Modifier / Pressure / Media | |
